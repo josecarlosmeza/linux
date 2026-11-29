@@ -39,7 +39,7 @@ if ! awk -v path="$local" '
 fi
 _banner_sync_usuarios
 echo -e "\E[44;1;37m             BANNER             \E[0m"
-echo -e "\033[1;36mAl conectar, cada usuario ve sus días restantes y la fecha y hora de corte.\033[0m"
+echo -e "\033[1;36mAl conectar, si quedan más de 2 días, el usuario ve los días restantes y la fecha y hora de corte.\033[0m"
 echo ""
 echo -e "\033[1;31m[\033[1;36m1\033[1;31m]\033[1;37m • \033[1;33mAÑADIR BANNER"
 echo -e "\033[1;31m[\033[1;36m2\033[1;31m]\033[1;37m • \033[1;33mQUITAR BANNER"
@@ -105,7 +105,7 @@ echo "<h$_size>$msg1</h$_size>" >> $local
 (command -v systemctl &>/dev/null && systemctl restart sshd 2>/dev/null || systemctl restart ssh 2>/dev/null) || /etc/init.d/ssh restart 2>/dev/null
 _banner_sync_usuarios
 echo -e "\n\033[1;32mBanner definido.\033[0m"
-echo -e "\033[1;36mCada usuario verá además sus días restantes y la fecha y hora de corte.\033[0m"
+echo -e "\033[1;36mSi quedan más de 2 días, el usuario verá además los días restantes y la fecha y hora de corte.\033[0m"
 sleep 2
 menu
 else
@@ -117,13 +117,13 @@ echo "</font></h$_size>" >> $local
 (command -v systemctl &>/dev/null && (systemctl restart sshd 2>/dev/null || systemctl restart ssh 2>/dev/null) && systemctl restart dropbear 2>/dev/null) || (service ssh restart 2>/dev/null; service dropbear restart 2>/dev/null)
 _banner_sync_usuarios
 echo -e "\n\033[1;32mBanner definido.\033[0m"
-echo -e "\033[1;36mCada usuario verá además sus días restantes y la fecha y hora de corte.\033[0m"
+echo -e "\033[1;36mSi quedan más de 2 días, el usuario verá además los días restantes y la fecha y hora de corte.\033[0m"
 unset ban_cor
 elif [[ "$resp" = "2" ]]; then
 	echo " " > $local
 	_banner_sync_usuarios
 	echo -e "\n\033[1;32mBanner eliminado.\033[0m"
-	echo -e "\033[1;36mSe quitó el texto decorativo. Cada usuario sigue viendo sus días restantes y la hora de corte.\033[0m"
+	echo -e "\033[1;36mSe quitó el texto decorativo. Si quedan más de 2 días, el usuario sigue viendo los días restantes y la hora de corte.\033[0m"
 	(command -v systemctl &>/dev/null && (systemctl restart sshd 2>/dev/null || systemctl restart ssh 2>/dev/null) && systemctl restart dropbear 2>/dev/null) || (service ssh restart 2>/dev/null; service dropbear restart 2>/dev/null)
 	sleep 2
 	menu

@@ -111,10 +111,23 @@ _prueba_cutoff_raw() {
     return 1
 }
 
-# Imprime las dos líneas que ve el usuario.
+# Tarjeta corta con iconos. UTF-8: la muestran HTTP Injector, PuTTY y ssh.
+_emit_aviso() {
+    local ico="$1"
+    local dias_label="$2"
+    local dias_txt="$3"
+    local fecha_txt="$4"
+    printf '%s\n' \
+        "┌─ VENCIMIENTO" \
+        "│ ${ico}  ${dias_label}: ${dias_txt}" \
+        "│ 📅  Fecha de corte: ${fecha_txt}" \
+        "└─"
+}
+
+# Imprime el aviso solo si quedan más de 2 días completos. Si no, no escribe nada.
 _banner_lines() {
     local u="$1"
-    local fecha="" epoch="" modo="" now dias dias_txt raw
+    local fecha="" epoch="" modo="" now dias raw
     if declare -F redlibre_vence_display_info >/dev/null 2>&1; then
         IFS='|' read -r fecha epoch modo <<<"$(redlibre_vence_display_info "$u" 2>/dev/null)"
     fi
@@ -130,51 +143,34 @@ _banner_lines() {
     now=$(date +%s 2>/dev/null || echo 0)
     [[ "$now" =~ ^[0-9]+$ ]] || now=0
     [[ "$epoch" =~ ^[0-9]+$ ]] || epoch=0
-    if [[ "$modo" == "never" || -z "$fecha" || "$fecha" == "Nunca" ]]; then
-        if [[ -f "/etc/RedLibre/userteste/${u}.sh" ]]; then
-            printf '%s\n' "Días restantes: cuenta de prueba" "Fecha de corte: al terminar el tiempo de prueba"
-        else
-            printf '%s\n' "Días restantes: sin límite" "Fecha de corte: nunca"
-        fi
-        return 0
-    fi
+    # Sin corte, prueba, vencido o 2 días o menos: no mostrar datos.
+    [[ "$epoch" =~ ^[0-9]+$ && "$epoch" -gt 0 ]] || return 0
+    [[ "$now" -lt "$epoch" ]] || return 0
     if [[ "$modo" == "chage" && "$fecha" != *:* ]]; then
         fecha="$fecha 00:00"
     fi
-    if [[ "$epoch" -eq 0 ]]; then
-        printf '%s\n' "Días restantes: —" "Fecha de corte: $fecha"
-        return 0
-    fi
-    if [[ "$now" -ge "$epoch" ]]; then
-        dias_txt="0 (vencido)"
-    else
-        dias=$(( (epoch - now) / 86400 ))
-        if [[ "$dias" -le 0 ]]; then
-            dias_txt="0 (vence hoy)"
-        elif [[ "$dias" -eq 1 ]]; then
-            printf '%s\n' "Día restante: 1" "Fecha de corte: $fecha"
-            return 0
-        else
-            dias_txt="$dias"
-        fi
-    fi
-    printf '%s\n' "Días restantes: $dias_txt" "Fecha de corte: $fecha"
+    dias=$(( (epoch - now) / 86400 ))
+    [[ "$dias" -gt 2 ]] || return 0
+    _emit_aviso "⏳" "Días restantes" "$dias" "$fecha"
 }
 
 _write_banner() {
-    local u="$1" dest tmp custom
+    local u="$1" dest tmp custom aviso
     dest="$BANNER_DIR/$u"
     custom=$(_custom_banner_path)
     tmp=$(mktemp "$BANNER_DIR/.tmp.XXXXXX") || return 1
     if [[ -n "$custom" && -f "$custom" ]] && grep -q '[^[:space:]]' "$custom" 2>/dev/null; then
         cat "$custom" >"$tmp"
         [[ -n "$(tail -c 1 "$tmp" 2>/dev/null || true)" ]] && echo >>"$tmp"
-        echo >>"$tmp"
     else
         : >"$tmp"
     fi
-    _banner_lines "$u" >>"$tmp"
-    echo >>"$tmp"
+    aviso=$(_banner_lines "$u" 2>/dev/null || true)
+    if [[ -n "$aviso" ]]; then
+        [[ -s "$tmp" ]] && echo >>"$tmp"
+        printf '%s\n' "$aviso" >>"$tmp"
+        echo >>"$tmp"
+    fi
     chmod 644 "$tmp" 2>/dev/null || true
     mv -f "$tmp" "$dest"
 }
