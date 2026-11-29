@@ -166,8 +166,8 @@ _banner_lines() {
     if [[ "$todo_el_plazo" -eq 0 ]]; then
         [[ "$secs" -gt $(( 2 * 86400 )) ]] || return 0
     fi
-    dias=$(( (secs + 86399) / 86400 ))
-    [[ "$dias" -ge 1 ]] || dias=1
+    # Igual que el panel: el día en curso ya se está consumiendo, no se cuenta entero.
+    dias=$(( secs / 86400 ))
     _emit_aviso "⏳" "Días restantes" "$dias" "$fecha"
 }
 
