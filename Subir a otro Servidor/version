@@ -1,2 +1,2 @@
-1.0.0.82
-Aviso de vencimiento con iconos; solo se muestra si quedan más de 2 días
+1.0.0.83
+Si la modificación es de 3 días o más, el aviso dura todo el plazo; con 2 días no se muestra

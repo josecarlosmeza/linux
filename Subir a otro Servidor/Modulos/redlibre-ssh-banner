@@ -111,23 +111,32 @@ _prueba_cutoff_raw() {
     return 1
 }
 
-# Tarjeta corta con iconos. UTF-8: la muestran HTTP Injector, PuTTY y ssh.
+# Dos líneas cortas. La caja ┌│└ se parte en la app RedLibre y la fecha
+# larga salta de renglón. HTTP Custom también muestra bien este formato.
 _emit_aviso() {
     local ico="$1"
     local dias_label="$2"
     local dias_txt="$3"
     local fecha_txt="$4"
     printf '%s\n' \
-        "┌─ VENCIMIENTO" \
-        "│ ${ico}  ${dias_label}: ${dias_txt}" \
-        "│ 📅  Fecha de corte: ${fecha_txt}" \
-        "└─"
+        "${ico} ${dias_label}: ${dias_txt}" \
+        "📅 ${fecha_txt}"
 }
 
-# Imprime el aviso solo si quedan más de 2 días completos. Si no, no escribe nada.
+# Días que el admin cargó al modificar. 3 o más: el aviso dura todo ese plazo.
+# 2 o menos: no hay aviso de vencimiento.
+_granted_days() {
+    local f="/etc/RedLibre/otorgados/$1" n
+    [[ -f "$f" ]] || return 1
+    n=$(head -1 "$f" | tr -d '[:space:]')
+    [[ "$n" =~ ^[0-9]+$ ]] || return 1
+    printf '%s\n' "$n"
+}
+
+# Imprime el aviso de vencimiento, o nada.
 _banner_lines() {
     local u="$1"
-    local fecha="" epoch="" modo="" now dias raw
+    local fecha="" epoch="" modo="" now dias raw secs granted todo_el_plazo=0
     if declare -F redlibre_vence_display_info >/dev/null 2>&1; then
         IFS='|' read -r fecha epoch modo <<<"$(redlibre_vence_display_info "$u" 2>/dev/null)"
     fi
@@ -140,17 +149,25 @@ _banner_lines() {
             modo="vence"
         fi
     fi
+    if granted=$(_granted_days "$u"); then
+        # 2 días cargados: nunca mostrar. 3 o más: mostrar hasta el corte.
+        [[ "$granted" -gt 2 ]] || return 0
+        todo_el_plazo=1
+    fi
     now=$(date +%s 2>/dev/null || echo 0)
     [[ "$now" =~ ^[0-9]+$ ]] || now=0
     [[ "$epoch" =~ ^[0-9]+$ ]] || epoch=0
-    # Sin corte, prueba, vencido o 2 días o menos: no mostrar datos.
-    [[ "$epoch" =~ ^[0-9]+$ && "$epoch" -gt 0 ]] || return 0
-    [[ "$now" -lt "$epoch" ]] || return 0
+    [[ "$epoch" -gt "$now" ]] || return 0
     if [[ "$modo" == "chage" && "$fecha" != *:* ]]; then
         fecha="$fecha 00:00"
     fi
-    dias=$(( (epoch - now) / 86400 ))
-    [[ "$dias" -gt 2 ]] || return 0
+    secs=$(( epoch - now ))
+    # Sin registro de la modificación, se mantiene el corte en más de 2 días.
+    if [[ "$todo_el_plazo" -eq 0 ]]; then
+        [[ "$secs" -gt $(( 2 * 86400 )) ]] || return 0
+    fi
+    dias=$(( (secs + 86399) / 86400 ))
+    [[ "$dias" -ge 1 ]] || dias=1
     _emit_aviso "⏳" "Días restantes" "$dias" "$fecha"
 }
 
