@@ -123,6 +123,8 @@ sed -i.bak '/^'"$nome"'[[:space:]]/d' "$DB_FILE" > /dev/null 2>&1
 
 # 4. Eliminar el archivo de contraseña y el script de auto-eliminación
 rm -f "$PASS_DIR/$nome" "$DELETE_SCRIPT" > /dev/null 2>&1
+rm -f "$TEST_DIR/${nome}.cutoff" >/dev/null 2>&1
+[[ -x /bin/redlibre-ssh-banner ]] && /bin/redlibre-ssh-banner refresh-user "$nome" >/dev/null 2>&1 || true
 
 exit
 EOF
@@ -130,12 +132,18 @@ EOF
 # Asignar permisos y programar con 'at'
 chmod 700 "$DELETE_SCRIPT"
 at_output=$(at -f "$DELETE_SCRIPT" "now + $u_temp min" 2>&1)
+at_rc=$?
 
 # Verificación de que 'at' se programó correctamente
-if [[ $? -ne 0 ]]; then
+if [[ "$at_rc" -ne 0 ]]; then
     # Si falla, se muestra el error de 'at' y se sale.
     error_exit "Falha ao programar a eliminação automática (at). Erro: $at_output. Asegurese que el servicio 'atd' esté activo."
 fi
+
+date "+%Y-%m-%d %H:%M:%S" -d "+${u_temp} min" >"$TEST_DIR/${nome}.cutoff" 2>/dev/null \
+    || date "+%Y-%m-%d %H:%M:%S" --date="+${u_temp} min" >"$TEST_DIR/${nome}.cutoff" 2>/dev/null \
+    || true
+[[ -x /bin/redlibre-ssh-banner ]] && /bin/redlibre-ssh-banner refresh-user "$nome" >/dev/null 2>&1 || true
 
 # --- SALIDA FINAL ---
 clear

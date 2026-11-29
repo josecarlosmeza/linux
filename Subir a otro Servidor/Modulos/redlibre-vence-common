@@ -79,6 +79,7 @@ redlibre_vence_apply() {
     chage -E "$chage_day" "$u" 2>/dev/null || return 1
     # usermod -U no abre TTY; passwd -u a veces espera confirmación PAM y deja colgado el alta.
     usermod -U "$u" >/dev/null 2>&1 || true
+    redlibre_banner_touch_user "$u"
     return 0
 }
 
@@ -110,10 +111,20 @@ redlibre_vence_set_from_ymd() {
     printf '%s|%s|%s\n' "$cutoff" "$gui_f" "$gui_h"
 }
 
+# Actualiza el banner SSH de un usuario (días restantes y hora de corte).
+redlibre_banner_touch_user() {
+    local u="$1"
+    [[ -n "$u" ]] || return 0
+    [[ -z "${REDLIBRE_BANNER_SKIP:-}" ]] || return 0
+    [[ -x /bin/redlibre-ssh-banner ]] || return 0
+    /bin/redlibre-ssh-banner refresh-user "$u" >/dev/null 2>&1 || true
+}
+
 redlibre_vence_rm() {
     local u="$1"
     [[ -n "$u" ]] || return 0
     rm -f "$VENCE_DIR/$u" 2>/dev/null || true
+    redlibre_banner_touch_user "$u"
 }
 
 # Bloqueo fino: passwd -l + pkill si ya paso el datetime (solo con archivo vence).
@@ -168,6 +179,7 @@ redlibre_vence_migrate_legacy() {
     local _ulist
     redlibre_vence_ensure_dir
     _ulist=$(awk -F: '$3 >= 1000 {print $1}' /etc/passwd 2>/dev/null | grep -v '^nobody$' || true)
+    REDLIBRE_BANNER_SKIP=1
     while IFS= read -r u; do
         [[ -z "$u" || "$u" == "root" || "$u" == "nobody" ]] && continue
         [[ -f "$VENCE_DIR/$u" ]] && continue
@@ -180,5 +192,9 @@ redlibre_vence_migrate_legacy() {
             n=$((n + 1))
         fi
     done <<<"$_ulist"
+    unset REDLIBRE_BANNER_SKIP
+    if [[ -x /bin/redlibre-ssh-banner ]]; then
+        /bin/redlibre-ssh-banner refresh >/dev/null 2>&1 || true
+    fi
     printf '%s\n' "$n"
 }

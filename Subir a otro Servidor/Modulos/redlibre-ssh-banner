@@ -1,0 +1,310 @@
+#!/bin/bash
+# RedLibre — banner SSH por usuario.
+# OpenSSH lee el Banner al recibir el nombre (Match User) y lo muestra
+# en el cliente antes de completar el acceso: días restantes y fecha/hora de corte.
+# Uso: redlibre-ssh-banner install | refresh | refresh-user USUARIO
+[[ "$(id -u)" -eq 0 ]] || exit 1
+
+BANNER_DIR="/etc/RedLibre/banners"
+CUSTOM_FALLBACK="/etc/bannerssh"
+SSHD_CFG="/etc/ssh/sshd_config"
+MARK_BEGIN="# BEGIN REDLIBRE-BANNER"
+MARK_END="# END REDLIBRE-BANNER"
+CRON_FILE="/etc/cron.d/redlibre-ssh-banner"
+LOCK_FILE="/run/lock/redlibre-ssh-banner.lock"
+
+[[ -f /etc/RedLibre/redlibre-vence-common ]] && . /etc/RedLibre/redlibre-vence-common
+
+_log() {
+    logger -t redlibre-banner "$*" 2>/dev/null || true
+}
+
+_sshd_bin() {
+    if [[ -x /usr/sbin/sshd ]]; then
+        printf '%s\n' /usr/sbin/sshd
+    else
+        command -v sshd 2>/dev/null || true
+    fi
+}
+
+_date_epoch() {
+    date +%s --date="$1" 2>/dev/null || date +%s -d "$1" 2>/dev/null
+}
+
+_date_fmt() {
+    date --date="$1" '+%d/%m/%Y %H:%M' 2>/dev/null || date -d "$1" '+%d/%m/%Y %H:%M' 2>/dev/null
+}
+
+_valid_user() {
+    local u="$1" uid
+    [[ "$u" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || return 1
+    [[ "$u" != "root" && "$u" != "nobody" ]] || return 1
+    id "$u" &>/dev/null || return 1
+    uid=$(id -u "$u" 2>/dev/null) || return 1
+    [[ "$uid" -ge 1000 ]]
+}
+
+_collect_raw() {
+    local f
+    [[ -f /root/usuarios.db ]] && awk 'NF && $1 !~ /^#/ {print $1}' /root/usuarios.db
+    shopt -s nullglob
+    for f in /etc/RedLibre/senha/*; do
+        [[ -f "$f" ]] && basename "$f"
+    done
+    for f in /etc/RedLibre/vence/*; do
+        [[ -f "$f" ]] && basename "$f"
+    done
+    for f in /etc/RedLibre/userteste/*.sh; do
+        [[ -f "$f" ]] && basename "$f" .sh
+    done
+    for f in /etc/RedLibre/revendedores/*; do
+        [[ -d "$f" ]] && basename "$f"
+    done
+    shopt -u nullglob
+}
+
+_print_valid_users() {
+    local u
+    while IFS= read -r u; do
+        _valid_user "$u" && printf '%s\n' "$u"
+    done < <(_collect_raw | sed 's/\r$//' | awk 'NF{print $1}' | sort -u)
+}
+
+_custom_banner_path() {
+    local p
+    [[ -f "$SSHD_CFG" ]] || { printf '%s\n' "$CUSTOM_FALLBACK"; return; }
+    p=$(awk '
+        $0 == "# BEGIN REDLIBRE-BANNER" { exit }
+        /^[[:space:]]*#/ { next }
+        $1 == "Banner" {
+            p = $2
+            gsub(/"/, "", p)
+            if (p != "" && p != "none" && index(p, "/etc/RedLibre/banners/") != 1)
+                print p
+            exit
+        }
+    ' "$SSHD_CFG" 2>/dev/null)
+    [[ -n "$p" ]] && printf '%s\n' "$p" && return
+    printf '%s\n' "$CUSTOM_FALLBACK"
+}
+
+# Hora de corte de un usuario de prueba (archivo .cutoff o cola de at).
+_prueba_cutoff_raw() {
+    local u="$1" cutf raw line job body timestr
+    cutf="/etc/RedLibre/userteste/${u}.cutoff"
+    if [[ -f "$cutf" ]]; then
+        raw=$(head -1 "$cutf" | tr -d '\r')
+        raw="${raw#"${raw%%[![:space:]]*}"}"
+        raw="${raw%"${raw##*[![:space:]]}"}"
+        [[ -n "$raw" ]] && printf '%s\n' "$raw" && return 0
+    fi
+    [[ -f "/etc/RedLibre/userteste/${u}.sh" ]] || return 1
+    command -v at >/dev/null 2>&1 || return 1
+    while IFS= read -r line; do
+        job=${line%%[[:space:]]*}
+        [[ "$job" =~ ^[0-9]+$ ]] || continue
+        body=$(at -c "$job" 2>/dev/null) || continue
+        printf '%s\n' "$body" | grep -q "userdel --force \"$u\"" || printf '%s\n' "$body" | grep -q "userdel --force ${u}" || continue
+        timestr=$(printf '%s\n' "$line" | sed -E 's/^[0-9]+[[:space:]]+//; s/[[:space:]]+[A-Za-z][[:space:]]+[^[:space:]]+$//')
+        [[ -n "$timestr" ]] && printf '%s\n' "$timestr" && return 0
+    done < <(LANG=C atq 2>/dev/null)
+    return 1
+}
+
+# Imprime las dos líneas que ve el usuario.
+_banner_lines() {
+    local u="$1"
+    local fecha="" epoch="" modo="" now dias dias_txt raw
+    if declare -F redlibre_vence_display_info >/dev/null 2>&1; then
+        IFS='|' read -r fecha epoch modo <<<"$(redlibre_vence_display_info "$u" 2>/dev/null)"
+    fi
+    if [[ "$modo" == "never" || -z "$modo" || "$fecha" == "Nunca" ]]; then
+        raw=$(_prueba_cutoff_raw "$u" 2>/dev/null || true)
+        if [[ -n "$raw" ]]; then
+            epoch=$(_date_epoch "$raw" || true)
+            fecha=$(_date_fmt "$raw" || true)
+            [[ -z "$fecha" ]] && fecha="$raw"
+            modo="vence"
+        fi
+    fi
+    now=$(date +%s 2>/dev/null || echo 0)
+    [[ "$now" =~ ^[0-9]+$ ]] || now=0
+    [[ "$epoch" =~ ^[0-9]+$ ]] || epoch=0
+    if [[ "$modo" == "never" || -z "$fecha" || "$fecha" == "Nunca" ]]; then
+        if [[ -f "/etc/RedLibre/userteste/${u}.sh" ]]; then
+            printf '%s\n' "Días restantes: cuenta de prueba" "Fecha de corte: al terminar el tiempo de prueba"
+        else
+            printf '%s\n' "Días restantes: sin límite" "Fecha de corte: nunca"
+        fi
+        return 0
+    fi
+    if [[ "$modo" == "chage" && "$fecha" != *:* ]]; then
+        fecha="$fecha 00:00"
+    fi
+    if [[ "$epoch" -eq 0 ]]; then
+        printf '%s\n' "Días restantes: —" "Fecha de corte: $fecha"
+        return 0
+    fi
+    if [[ "$now" -ge "$epoch" ]]; then
+        dias_txt="0 (vencido)"
+    else
+        dias=$(( (epoch - now) / 86400 ))
+        if [[ "$dias" -le 0 ]]; then
+            dias_txt="0 (vence hoy)"
+        elif [[ "$dias" -eq 1 ]]; then
+            printf '%s\n' "Día restante: 1" "Fecha de corte: $fecha"
+            return 0
+        else
+            dias_txt="$dias"
+        fi
+    fi
+    printf '%s\n' "Días restantes: $dias_txt" "Fecha de corte: $fecha"
+}
+
+_write_banner() {
+    local u="$1" dest tmp custom
+    dest="$BANNER_DIR/$u"
+    custom=$(_custom_banner_path)
+    tmp=$(mktemp "$BANNER_DIR/.tmp.XXXXXX") || return 1
+    if [[ -n "$custom" && -f "$custom" ]] && grep -q '[^[:space:]]' "$custom" 2>/dev/null; then
+        cat "$custom" >"$tmp"
+        [[ -n "$(tail -c 1 "$tmp" 2>/dev/null || true)" ]] && echo >>"$tmp"
+        echo >>"$tmp"
+    else
+        : >"$tmp"
+    fi
+    _banner_lines "$u" >>"$tmp"
+    echo >>"$tmp"
+    chmod 644 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$dest"
+}
+
+_sshd_reload() {
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl reload sshd 2>/dev/null && return 0
+        systemctl reload ssh 2>/dev/null && return 0
+    fi
+    service sshd reload 2>/dev/null && return 0
+    service ssh reload 2>/dev/null && return 0
+    return 1
+}
+
+# Reescribe el bloque Match User … Banner y recarga sshd solo si cambió.
+_sync_matches() {
+    local body block testf sshd u
+    [[ -f "$SSHD_CFG" ]] || return 1
+    sshd=$(_sshd_bin)
+    [[ -n "$sshd" ]] || return 1
+    body=$(mktemp /tmp/redlibre-banner-body.XXXXXX) || return 1
+    block=$(mktemp /tmp/redlibre-banner-block.XXXXXX) || { rm -f "$body"; return 1; }
+    testf="/etc/ssh/sshd_config.redlibre-test"
+    awk -v b="$MARK_BEGIN" -v e="$MARK_END" '
+        $0 == b { skip = 1; next }
+        $0 == e { skip = 0; next }
+        skip { next }
+        { print }
+    ' "$SSHD_CFG" >"$body"
+    {
+        printf '%s\n' "$MARK_BEGIN"
+        printf '%s\n' "# RedLibre: dias restantes y fecha de corte por usuario. No editar a mano."
+        while IFS= read -r u; do
+            [[ -f "$BANNER_DIR/$u" ]] || continue
+            printf 'Match User %s\n    Banner "/etc/RedLibre/banners/%s"\n' "$u" "$u"
+        done < <(_print_valid_users)
+        printf '%s\n' "$MARK_END"
+    } >"$block"
+    if awk -v b="$MARK_BEGIN" -v e="$MARK_END" '
+        $0 == b { p = 1 }
+        p { print }
+        $0 == e { p = 0 }
+    ' "$SSHD_CFG" 2>/dev/null | cmp -s - "$block"; then
+        rm -f "$body" "$block"
+        return 0
+    fi
+    cat "$body" "$block" >"$testf"
+    chmod 600 "$testf" 2>/dev/null || true
+    if ! "$sshd" -t -f "$testf" >/tmp/redlibre-banner-sshd.err 2>&1; then
+        _log "sshd -t falló; no se modificó $SSHD_CFG"
+        _log "$(tr '\n' ' ' </tmp/redlibre-banner-sshd.err 2>/dev/null)"
+        rm -f "$testf" "$body" "$block" /tmp/redlibre-banner-sshd.err
+        return 1
+    fi
+    cat "$testf" >"$SSHD_CFG"
+    rm -f "$testf" "$body" "$block" /tmp/redlibre-banner-sshd.err
+    command -v restorecon >/dev/null 2>&1 && restorecon -v "$SSHD_CFG" >/dev/null 2>&1 || true
+    _sshd_reload || _log "sshd_config actualizado; el reload de sshd no pudo aplicarse ahora"
+    return 0
+}
+
+_refresh() {
+    local u f base
+    mkdir -p "$BANNER_DIR"
+    chmod 755 "$BANNER_DIR" 2>/dev/null || true
+    rm -f "$BANNER_DIR"/.tmp.* 2>/dev/null || true
+    declare -A _seen=()
+    while IFS= read -r u; do
+        [[ -n "${_seen[$u]:-}" ]] && continue
+        _seen[$u]=1
+        _write_banner "$u" || _log "no se pudo escribir el banner de $u"
+    done < <(_print_valid_users)
+    shopt -s nullglob
+    for f in "$BANNER_DIR"/*; do
+        [[ -f "$f" ]] || continue
+        base=$(basename "$f")
+        [[ "$base" == .tmp.* ]] && continue
+        [[ -n "${_seen[$base]:-}" ]] || rm -f "$f"
+    done
+    shopt -u nullglob
+    command -v restorecon >/dev/null 2>&1 && restorecon -R "$BANNER_DIR" >/dev/null 2>&1 || true
+    _sync_matches
+}
+
+_refresh_user() {
+    local u="$1"
+    mkdir -p "$BANNER_DIR"
+    chmod 755 "$BANNER_DIR" 2>/dev/null || true
+    if _valid_user "$u"; then
+        _write_banner "$u" || return 1
+        command -v restorecon >/dev/null 2>&1 && restorecon "$BANNER_DIR/$u" >/dev/null 2>&1 || true
+        if ! grep -qF "Banner \"/etc/RedLibre/banners/${u}\"" "$SSHD_CFG" 2>/dev/null; then
+            _sync_matches
+        fi
+    else
+        rm -f "$BANNER_DIR/$u" 2>/dev/null || true
+        if grep -qF "Banner \"/etc/RedLibre/banners/${u}\"" "$SSHD_CFG" 2>/dev/null; then
+            _sync_matches
+        fi
+    fi
+}
+
+_install_cron() {
+    cat >"$CRON_FILE" <<'EOF'
+SHELL=/bin/bash
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# Actualiza los días restantes del banner SSH. No recarga sshd si la lista de usuarios no cambió.
+*/15 * * * * root /bin/redlibre-ssh-banner refresh >/dev/null 2>&1
+EOF
+    chmod 644 "$CRON_FILE" 2>/dev/null || true
+    command -v restorecon >/dev/null 2>&1 && restorecon -v "$CRON_FILE" >/dev/null 2>&1 || true
+}
+
+mkdir -p /run/lock "$BANNER_DIR" 2>/dev/null || true
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"$LOCK_FILE"
+    flock -w 30 9 || exit 0
+fi
+
+case "${1:-refresh}" in
+    install)
+        _install_cron
+        _refresh
+        ;;
+    refresh-user)
+        [[ -n "${2:-}" ]] || exit 0
+        _refresh_user "$2"
+        ;;
+    refresh|*)
+        _refresh
+        ;;
+esac
+exit 0

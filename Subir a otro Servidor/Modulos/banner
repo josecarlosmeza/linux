@@ -1,18 +1,45 @@
 #!/bin/bash
 clear
-chk=$(cat /etc/ssh/sshd_config | grep Banner)
+_banner_sync_usuarios() {
+	[[ -x /bin/redlibre-ssh-banner ]] && /bin/redlibre-ssh-banner install >/dev/null 2>&1 || true
+}
 _drpcheck=$(ss -nltp 2>/dev/null | grep -c dropbear || netstat -nltp 2>/dev/null | grep -c dropbear || echo 0)
 [[ "$_drpcheck" != '0' ]] && [[ -d /etc/default ]] && {
-    local="/etc/bannerssh"
-	[[ -f /etc/default/dropbear ]] && [[ $(grep -wc $local /etc/default/dropbear 2>/dev/null) = '0' ]] && echo 'DROPBEAR_BANNER="/etc/bannerssh"' >> /etc/default/dropbear
+	[[ -f /etc/default/dropbear ]] && [[ $(grep -wc /etc/bannerssh /etc/default/dropbear 2>/dev/null) = '0' ]] && echo 'DROPBEAR_BANNER="/etc/bannerssh"' >> /etc/default/dropbear
 }
-[[ "$(echo "$chk" | grep -v '#Banner' | grep Banner)" != "" ]] && {
-	local=$(echo "$chk" |grep -v "#Banner" | grep Banner | awk '{print $2}')
-} || {
-    local="/etc/bannerssh"
-    [[ $(grep -wc $local /etc/ssh/sshd_config) = '0' ]] && echo "Banner /etc/bannerssh" >> /etc/ssh/sshd_config
-}
+# Banner global (texto decorativo). Ignora los Banner por usuario de RedLibre.
+local=$(awk '
+	$0 == "# BEGIN REDLIBRE-BANNER" { exit }
+	/^[[:space:]]*#/ { next }
+	$1 == "Banner" {
+		p = $2
+		gsub(/"/, "", p)
+		if (p != "" && p != "none" && index(p, "/etc/RedLibre/banners/") != 1)
+			print p
+		exit
+	}
+' /etc/ssh/sshd_config 2>/dev/null)
+[[ -z "$local" ]] && local="/etc/bannerssh"
+if ! awk -v path="$local" '
+	$0 == "# BEGIN REDLIBRE-BANNER" { exit }
+	/^[[:space:]]*#/ { next }
+	$1 == "Banner" {
+		p = $2
+		gsub(/"/, "", p)
+		if (p == path) found = 1
+		exit
+	}
+	END { exit !found }
+' /etc/ssh/sshd_config 2>/dev/null; then
+	if grep -q '^# BEGIN REDLIBRE-BANNER$' /etc/ssh/sshd_config 2>/dev/null; then
+		sed -i "/^# BEGIN REDLIBRE-BANNER\$/i Banner $local" /etc/ssh/sshd_config
+	else
+		echo "Banner $local" >> /etc/ssh/sshd_config
+	fi
+fi
+_banner_sync_usuarios
 echo -e "\E[44;1;37m             BANNER             \E[0m"
+echo -e "\033[1;36mAl conectar, cada usuario ve sus días restantes y la fecha y hora de corte.\033[0m"
 echo ""
 echo -e "\033[1;31m[\033[1;36m1\033[1;31m]\033[1;37m • \033[1;33mAÑADIR BANNER"
 echo -e "\033[1;31m[\033[1;36m2\033[1;31m]\033[1;37m • \033[1;33mQUITAR BANNER"
@@ -76,7 +103,9 @@ echo "<h$_size><font color='black'>$msg1" >> $local
 elif [[ "$ban_cor" = "10" ]]; then
 echo "<h$_size>$msg1</h$_size>" >> $local
 (command -v systemctl &>/dev/null && systemctl restart sshd 2>/dev/null || systemctl restart ssh 2>/dev/null) || /etc/init.d/ssh restart 2>/dev/null
+_banner_sync_usuarios
 echo -e "\n\033[1;32mBanner definido.\033[0m"
+echo -e "\033[1;36mCada usuario verá además sus días restantes y la fecha y hora de corte.\033[0m"
 sleep 2
 menu
 else
@@ -86,11 +115,15 @@ echo -e "\n\033[1;31mOpción no válida.\033[0m"
 fi
 echo "</font></h$_size>" >> $local
 (command -v systemctl &>/dev/null && (systemctl restart sshd 2>/dev/null || systemctl restart ssh 2>/dev/null) && systemctl restart dropbear 2>/dev/null) || (service ssh restart 2>/dev/null; service dropbear restart 2>/dev/null)
+_banner_sync_usuarios
 echo -e "\n\033[1;32mBanner definido.\033[0m"
+echo -e "\033[1;36mCada usuario verá además sus días restantes y la fecha y hora de corte.\033[0m"
 unset ban_cor
 elif [[ "$resp" = "2" ]]; then
 	echo " " > $local
+	_banner_sync_usuarios
 	echo -e "\n\033[1;32mBanner eliminado.\033[0m"
+	echo -e "\033[1;36mSe quitó el texto decorativo. Cada usuario sigue viendo sus días restantes y la hora de corte.\033[0m"
 	(command -v systemctl &>/dev/null && (systemctl restart sshd 2>/dev/null || systemctl restart ssh 2>/dev/null) && systemctl restart dropbear 2>/dev/null) || (service ssh restart 2>/dev/null; service dropbear restart 2>/dev/null)
 	sleep 2
 	menu

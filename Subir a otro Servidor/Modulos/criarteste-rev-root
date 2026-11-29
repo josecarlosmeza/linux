@@ -294,12 +294,18 @@ pkill -u "$nome" 2>/dev/null
 userdel --force "$nome" >/dev/null 2>&1
 sed -i.bak '/^${nome}[[:space:]]/d' "$DB_FILE" >/dev/null 2>&1
 rm -f "$PASS_DIR/$nome" "$DELETE_SCRIPT" >/dev/null 2>&1
+rm -f "$TEST_DIR/${nome}.cutoff" >/dev/null 2>&1
 rm -f "/etc/RedLibre/revendedores/$REV/usuarios/$nome" >/dev/null 2>&1
+[[ -x /bin/redlibre-ssh-banner ]] && /bin/redlibre-ssh-banner refresh-user "$nome" >/dev/null 2>&1 || true
 exit
 EOF
 
 chmod 700 "$DELETE_SCRIPT"
 at_output=$(at -f "$DELETE_SCRIPT" "now + $u_temp min" 2>&1) || error_exit "No se pudo programar 'at': $at_output"
+date "+%Y-%m-%d %H:%M:%S" -d "+${u_temp} min" >"$TEST_DIR/${nome}.cutoff" 2>/dev/null \
+    || date "+%Y-%m-%d %H:%M:%S" --date="+${u_temp} min" >"$TEST_DIR/${nome}.cutoff" 2>/dev/null \
+    || true
+[[ -x /bin/redlibre-ssh-banner ]] && /bin/redlibre-ssh-banner refresh-user "$nome" >/dev/null 2>&1 || true
 
 clear
 echo -e "\E[44;1;37m     Usuario de prueba creado   \E[0m"
