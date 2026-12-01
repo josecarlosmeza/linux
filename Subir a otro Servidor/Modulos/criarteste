@@ -18,9 +18,11 @@ error_exit() {
     echo "" ; echo "ERROR: $1" ; echo ""
     tput sgr0
     # Limpiar usuario si se creó pero la programación falló (por seguridad)
-    if id -u "$nome" &>/dev/null; then
-        userdel --force "$nome" > /dev/null 2>&1
-        rm -f "$PASS_DIR/$nome" "$DB_FILE" > /dev/null 2>&1
+    if [[ -n "${nome:-}" ]] && id -u "$nome" &>/dev/null; then
+        userdel --force "$nome" >/dev/null 2>&1
+        rm -f "$PASS_DIR/$nome" >/dev/null 2>&1
+        sed -i.bak "/^${nome}[[:space:]]/d" "$DB_FILE" >/dev/null 2>&1 || true
+        rm -f "$TEST_DIR/${nome}.sh" "$TEST_DIR/${nome}.cutoff" >/dev/null 2>&1
     fi
     exit 1
 }
@@ -52,7 +54,7 @@ echo ""
 if [ "$(find "$TEST_DIR" -maxdepth 1 -name "*.sh" -print -quit)" ]; then
     echo -e "\033[1;32m¡Usuario de prueba ACTIVO!\033[1;37m"
 else
-    echo -e "\033[1;31mNenhum test ativo!\033[0m"
+    echo -e "\033[1;31mNingún usuario de prueba activo.\033[0m"
 fi
 echo ""
 
@@ -73,11 +75,11 @@ if [[ ${#nome} -le 3 ]] || [[ ! "$nome" =~ ^[a-zA-Z0-9]+$ ]]; then
 fi
 # Comprobar si el usuario existe usando 'id -u'
 if id -u "$nome" &>/dev/null; then
-    error_exit "Este usuário ya existe."
+    error_exit "Este usuario ya existe."
 fi
 
 # 2. Contraseña
-echo -ne "\033[1;32mSenha\033[1;37m: " ; read pass
+echo -ne "\033[1;32mContraseña\033[1;37m: " ; read pass
 [[ -z "$pass" ]] && error_exit "Contraseña vacía o invalida."
 
 # 3. Límite (Validación numérica)
@@ -93,13 +95,34 @@ if ! [[ "$u_temp" =~ ^[1-9][0-9]*$ ]]; then
 fi
 
 # --- CREACIÓN Y CONFIGURACIÓN DEL USUARIO ---
-# Uso de /usr/sbin/nologin (ajustado para RHEL/AlmaLinux 8/9)
-if ! useradd -M -s "$NOLOGIN_SHELL" "$nome"; then
+# useradd/chpasswd en Alma/RHEL con SSSD mal configurado vomitan sss_cache; se silencia stderr.
+_UA="/usr/sbin/useradd"
+[[ -x "$_UA" ]] || _UA="$(command -v useradd 2>/dev/null || true)"
+[[ -n "$_UA" ]] || error_exit "No se encontró useradd."
+_ua_ok=0
+if command -v timeout >/dev/null 2>&1; then
+    timeout 25 "$_UA" -M -N -s "$NOLOGIN_SHELL" "$nome" </dev/null >/dev/null 2>&1 && _ua_ok=1
+else
+    "$_UA" -M -N -s "$NOLOGIN_SHELL" "$nome" </dev/null >/dev/null 2>&1 && _ua_ok=1
+fi
+if [[ "$_ua_ok" -ne 1 ]]; then
     error_exit "Falla al crear usuario en el sistema."
 fi
 
-# Establecer contraseña usando chpasswd
-echo "$nome:$pass" | chpasswd
+_h=""
+if command -v openssl >/dev/null 2>&1; then
+    _h=$(printf '%s' "$pass" | openssl passwd -6 -stdin 2>/dev/null) || _h=""
+fi
+_pw_ok=0
+if [[ -n "$_h" ]] && usermod -p "$_h" "$nome" >/dev/null 2>&1; then
+    _pw_ok=1
+elif echo "$nome:$pass" | chpasswd >/dev/null 2>&1; then
+    _pw_ok=1
+fi
+unset _h
+if [[ "$_pw_ok" -ne 1 ]]; then
+    error_exit "Fallo al establecer la contraseña."
+fi
 
 # Guardar datos en las bases de datos del script
 echo "$pass" > "$PASS_DIR/$nome"
@@ -137,7 +160,7 @@ at_rc=$?
 # Verificación de que 'at' se programó correctamente
 if [[ "$at_rc" -ne 0 ]]; then
     # Si falla, se muestra el error de 'at' y se sale.
-    error_exit "Falha ao programar a eliminação automática (at). Erro: $at_output. Asegurese que el servicio 'atd' esté activo."
+    error_exit "Fallo al programar la eliminación automática (at). Error: $at_output. Asegúrese de que el servicio 'atd' esté activo."
 fi
 
 date "+%Y-%m-%d %H:%M:%S" -d "+${u_temp} min" >"$TEST_DIR/${nome}.cutoff" 2>/dev/null \
