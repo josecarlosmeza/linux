@@ -406,7 +406,8 @@ case "$_m" in
                 new_fe=$(date -d "+$rfe days" '+%Y-%m-%d' 2>/dev/null || date --date="+$rfe days" '+%Y-%m-%d' 2>/dev/null)
                 [[ -n "$new_fe" ]] && chage -E "$new_fe" "$login" 2>/dev/null || true
             fi
-            rm -f "/etc/RedLibre/revendedores/$login/.caducidad_aplicada" 2>/dev/null
+            # No borrar .caducidad_aplicada aquí: caducidad-apply la usa para
+            # desbloquear al revendedor y a sus clientes, y luego la elimina.
         fi
         _com=$(grep -v -E '^(LIMITE_USUARIOS|PRUEBA_MINUTOS|PRUEBA_SESIONES|MAX_SESIONES_POR_USUARIO|MAX_SESIONES_TOTAL_REVENDEDOR|FECHA_FIN_REVENDEDOR|PREFIJO_SSH_CLIENTE)=' "$_cf" 2>/dev/null)
         {

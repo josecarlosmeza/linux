@@ -21,23 +21,39 @@ _redlibre_cliente_individualmente_vencido() {
     return 1
 }
 
+# passwd -l y usermod -L juntos dejan «!!» en shadow. Un solo -U no alcanza
+# y la cuenta sigue sin poder entrar.
+_redlibre_shadow_hash() {
+    local u="$1"
+    awk -F: -v u="$u" '$1==u {print $2; exit}' /etc/shadow 2>/dev/null
+}
+
+_redlibre_shadow_locked() {
+    local h
+    h=$(_redlibre_shadow_hash "$1")
+    [[ "$h" == "!"* ]]
+}
+
 _redlibre_lock_user() {
     local u="$1"
     [[ -n "$u" ]] || return 0
     id "$u" &>/dev/null || return 0
-    passwd -l "$u" 2>/dev/null || true
-    usermod -L "$u" 2>/dev/null || true
+    if ! _redlibre_shadow_locked "$u"; then
+        usermod -L "$u" >/dev/null 2>&1 || passwd -l "$u" >/dev/null 2>&1 || true
+    fi
     pkill -u "$u" 2>/dev/null || true
     pkill -KILL -u "$u" 2>/dev/null || true
 }
 
 _redlibre_unlock_user() {
-    local u="$1"
+    local u="$1" i
     [[ -n "$u" ]] || return 0
     id "$u" &>/dev/null || return 0
     _redlibre_cliente_individualmente_vencido "$u" && return 0
-    passwd -u "$u" 2>/dev/null || true
-    usermod -U "$u" 2>/dev/null || true
+    for i in 1 2 3 4 5; do
+        _redlibre_shadow_locked "$u" || return 0
+        usermod -U "$u" >/dev/null 2>&1 || true
+    done
 }
 
 _redlibre_unlock_rev() {
@@ -70,6 +86,25 @@ _redlibre_lock_rev() {
     _redlibre_lock_user "$revlogin"
 }
 
+# Clientes aun bloqueados por una caducidad de revendedor ya levantada.
+# No cuenta a quien venció por su propia fecha.
+_redlibre_needs_unlock() {
+    local revlogin="$1" revdir="$2" u _uid f
+    _redlibre_shadow_locked "$revlogin" && return 0
+    shopt -s nullglob
+    for f in "$revdir/usuarios"/*; do
+        [[ -f "$f" ]] || continue
+        u=$(basename "$f")
+        id "$u" &>/dev/null || continue
+        _uid=$(id -u "$u" 2>/dev/null)
+        [[ "$_uid" -ge 1000 ]] || continue
+        _redlibre_cliente_individualmente_vencido "$u" && continue
+        _redlibre_shadow_locked "$u" && { shopt -u nullglob; return 0; }
+    done
+    shopt -u nullglob
+    return 1
+}
+
 shopt -s nullglob
 for revdir in /etc/RedLibre/revendedores/*; do
     [[ -d "$revdir/usuarios" ]] || continue
@@ -80,23 +115,18 @@ for revdir in /etc/RedLibre/revendedores/*; do
     ff="${ff//[[:space:]]/}"
     stamp="$revdir/.caducidad_aplicada"
 
-    if [[ -z "$ff" ]]; then
-        if [[ -f "$stamp" ]]; then
-            _redlibre_unlock_rev "$revlogin" "$revdir"
-            rm -f "$stamp"
-        fi
+    # El día de FECHA_FIN el revendedor aún puede operar; el bloqueo empieza al día siguiente.
+    if [[ -n "$ff" && "$today" > "$ff" ]]; then
+        _redlibre_lock_rev "$revlogin" "$revdir"
+        : >"$stamp"
         continue
     fi
 
-    # El día de FECHA_FIN el revendedor aún puede operar; el bloqueo empieza al día siguiente.
-    if [[ "$today" > "$ff" ]]; then
-        _redlibre_lock_rev "$revlogin" "$revdir"
-        : >"$stamp"
-    else
-        if [[ -f "$stamp" ]]; then
-            _redlibre_unlock_rev "$revlogin" "$revdir"
-            rm -f "$stamp"
-        fi
+    # Vigente o sin fecha: reabrir aunque falte la marca (el panel la borraba
+    # antes de desbloquear y los clientes quedaban con «!!» para siempre).
+    if [[ -f "$stamp" ]] || _redlibre_needs_unlock "$revlogin" "$revdir"; then
+        _redlibre_unlock_rev "$revlogin" "$revdir"
+        rm -f "$stamp"
     fi
 done
 shopt -u nullglob
